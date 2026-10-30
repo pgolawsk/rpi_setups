@@ -5,6 +5,7 @@
 # HAL, 20261003, hold Docker engine packages (upgrade restarted dockerd, homeassistant failed to come back)
 # HAL, 20261021, Docker hold removed - live-restore on all Docker hosts keeps containers running across upgrades
 # HAL, 20261023, restart docker.sock-mounting containers after a Docker engine upgrade (stale socket with live-restore)
+# HAL, 20261031, apt clean after upgrade (npir6s had 1230 old .debs / 4.8 GB never cleaned)
 
 - name: >-
     UPGRADE operation on ALL of the nodes
@@ -41,6 +42,11 @@
       debug: msg="{{ upgrade_status.stdout_lines }}"
       when: "upgrade_status.stdout.find('0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.') == -1 \
       and upgrade_status.stdout.find('No packages will be installed, upgraded, or removed.') == -1"
+
+    # Downloaded .debs are not needed after install; nothing on the fleet cleans the cache otherwise
+    - name: Clean apt package cache
+      apt:
+        clean: true
 
     - name: Gather installed packages after upgrade (Docker hosts only)
       package_facts:
