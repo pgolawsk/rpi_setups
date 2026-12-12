@@ -6,6 +6,7 @@
 # HAL, 20261021, Docker hold removed - live-restore on all Docker hosts keeps containers running across upgrades
 # HAL, 20261023, restart docker.sock-mounting containers after a Docker engine upgrade (stale socket with live-restore)
 # HAL, 20261031, apt clean after upgrade (npir6s had 1230 old .debs / 4.8 GB never cleaned)
+# HAL, 20261212, controller (the host running ansible) reboots LAST in a separate play; it rebooted first and killed the run
 
 - name: >-
     UPGRADE operation on ALL of the nodes
@@ -13,6 +14,11 @@
   hosts: all
   become: true
   tasks:
+    # the controller is in the inventory by IP like the others - recognise it by machine-id
+    - name: Detect whether this host is the controller (the one running ansible)
+      set_fact:
+        is_controller: "{{ ansible_facts.machine_id == (lookup('file', '/etc/machine-id') | trim) }}"
+
     - name: Gather installed packages
       package_facts:
       tags: docker_sock_restart
@@ -86,4 +92,15 @@
         pre_reboot_delay: 10
         post_reboot_delay: 30
         test_command: uptime
-      when: reboot_required_file.stat.exists
+      when: reboot_required_file.stat.exists and not is_controller
+
+# Controller last: all other hosts are back by now (reboot module waits for them).
+# shutdown -r +1 returns at once, so the run ends with a normal recap and the reboot follows a minute later.
+- name: Reboot the controller last (if needed)
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Schedule controller reboot in 1 minute (cancel with shutdown -c)
+      command: shutdown -r +1 "Reboot initiated by Ansible for kernel updates (controller, last)"
+      when: is_controller | default(false) and reboot_required_file.stat.exists
