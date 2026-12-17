@@ -8,6 +8,7 @@
 # HAL, 20261031, apt clean after upgrade (npir6s had 1230 old .debs / 4.8 GB never cleaned)
 # HAL, 20261212, controller (the host running ansible) reboots LAST in a separate play; it rebooted first and killed the run
 # HAL, 20261217, ask before the controller reboot: night (default) / now / skip (action_plugins/reboot_prompt.py)
+# HAL, 20261217, no "Could not match supplied host pattern: controller_reboot" WARNING when no reboot is needed
 
 - name: >-
     UPGRADE operation on ALL of the nodes
@@ -121,7 +122,8 @@
       tags: controller_reboot
 
 - name: Reboot the controller last (asks first)
-  hosts: controller_reboot
+  # group exists only if a reboot is needed; '!all' = no hosts without the "host pattern" WARNING
+  hosts: "{{ groups.controller_reboot | default('!all') }}"
   become: true
   gather_facts: false
   vars:
