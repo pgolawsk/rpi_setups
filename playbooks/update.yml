@@ -7,6 +7,7 @@
 # HAL, 20261023, restart docker.sock-mounting containers after a Docker engine upgrade (stale socket with live-restore)
 # HAL, 20261031, apt clean after upgrade (npir6s had 1230 old .debs / 4.8 GB never cleaned)
 # HAL, 20261212, controller (the host running ansible) reboots LAST in a separate play; it rebooted first and killed the run
+# HAL, 20261217, ask before the controller reboot: night (default) / now / skip (action_plugins/reboot_prompt.py)
 
 - name: >-
     UPGRADE operation on ALL of the nodes
@@ -18,6 +19,7 @@
     - name: Detect whether this host is the controller (the one running ansible)
       set_fact:
         is_controller: "{{ ansible_facts.machine_id == (lookup('file', '/etc/machine-id') | trim) }}"
+      tags: controller_reboot
 
     - name: Gather installed packages
       package_facts:
@@ -82,7 +84,10 @@
 
     - name: Check if a reboot is needed
       register: reboot_required_file
-      stat: path=/var/run/reboot-required get_checksum=no
+      stat:
+        path: "{{ reboot_required_path | default('/var/run/reboot-required') }}"
+        get_checksum: false
+      tags: controller_reboot
 
     - name: Reboot the box if needed (like kernel updated)
       reboot:
@@ -95,12 +100,75 @@
       when: reboot_required_file.stat.exists and not is_controller
 
 # Controller last: all other hosts are back by now (reboot module waits for them).
-# shutdown -r +1 returns at once, so the run ends with a normal recap and the reboot follows a minute later.
-- name: Reboot the controller last (if needed)
+# The controller (npir6s) bridges both APs and the wired LAN, so it asks first:
+#   Enter / no answer / no TTY -> reboot at night_reboot_time (default)
+#   now                        -> reboot in 1 minute
+#   skip                       -> no reboot, reminder only
+# Scheduled reboot: see  cat /run/systemd/shutdown/scheduled   cancel  sudo shutdown -c
+# Test without a reboot (shutdown tasks are skipped in --check):
+#   ansible-playbook update.yml --check --tags controller_reboot -e reboot_required_path=/etc/hostname
+# The plugin is found through a symlink (apu runs this file via a symlink, so action_plugins/ is not searched):
+#   ~/.ansible/plugins/action/reboot_prompt.py -> playbooks/action_plugins/reboot_prompt.py
+# shutdown returns at once, so the run ends with a normal recap.
+- name: Group the controller if it needs a reboot
   hosts: all
-  become: true
   gather_facts: false
   tasks:
-    - name: Schedule controller reboot in 1 minute (cancel with shutdown -c)
-      command: shutdown -r +1 "Reboot initiated by Ansible for kernel updates (controller, last)"
+    - name: Add the controller to group controller_reboot
+      group_by:
+        key: controller_reboot
       when: is_controller | default(false) and reboot_required_file.stat.exists
+      tags: controller_reboot
+
+- name: Reboot the controller last (asks first)
+  hosts: controller_reboot
+  become: true
+  gather_facts: false
+  vars:
+    night_reboot_time: "03:30"
+    reboot_prompt_timeout: 120
+  tasks:
+    # written by shutdown; a reboot already scheduled is reported, not scheduled twice
+    - name: Look for an already scheduled reboot
+      shell: |
+        f=/run/systemd/shutdown/scheduled
+        grep -qx MODE=reboot "$f" 2>/dev/null || exit 0
+        date -d "@$(( $(sed -n 's/^USEC=//p' "$f") / 1000000 ))" '+%F %H:%M'
+      register: scheduled_reboot
+      changed_when: false
+      check_mode: false
+      tags: controller_reboot
+
+    - name: Ask when to reboot the controller
+      reboot_prompt:
+        seconds: "{{ reboot_prompt_timeout }}"
+        prompt: |
+          {{ inventory_hostname }} (controller) needs a reboot. Both APs and the wired LAN
+          at Nieporet will be down for about 2 minutes.
+            Enter = at night, {{ night_reboot_time }} (default)
+            now   = in 1 minute
+            skip  = do not reboot
+          Default applies after {{ reboot_prompt_timeout }} s. Your choice:
+      register: reboot_answer
+      when: scheduled_reboot.stdout == ''
+      tags: controller_reboot
+
+    - name: Schedule the controller reboot
+      command: >-
+        shutdown -r {{ '+1' if reboot_answer.choice == 'now' else night_reboot_time }}
+        "Reboot initiated by Ansible for kernel updates (controller, last)"
+      when: scheduled_reboot.stdout == '' and reboot_answer.choice != 'skip'
+      tags: controller_reboot
+
+    - name: Controller reboot status
+      debug:
+        msg: >-
+          {% if scheduled_reboot.stdout %}Reboot already scheduled for {{ scheduled_reboot.stdout }}.
+          Cancel with: sudo shutdown -c
+          {% elif reboot_answer.choice == 'skip' %}REMINDER: reboot of {{ inventory_hostname }} is STILL PENDING.
+          Run apu again or: sudo shutdown -r {{ night_reboot_time }}
+          {% else %}{{ '[check mode, nothing scheduled] ' if ansible_check_mode else '' }}Reboot
+          {{ 'in 1 minute' if reboot_answer.choice == 'now' else 'at ' ~ night_reboot_time }}.
+          Cancel with: sudo shutdown -c
+          {% endif %}
+      tags: controller_reboot

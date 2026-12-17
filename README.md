@@ -5,7 +5,7 @@ Author Pawel Golawski <pawel.golawski@2com.pl>
 
 ## Contents
 This repository contains Ansible scripts for following tasks I do on regular basics
-* ```playbooks/update.yml``` - this is ```sudo apt upgrade``` with reboot if neccesary for ```[all]``` nodes
+* ```playbooks/update.yml``` - this is ```sudo apt upgrade``` with reboot if neccesary for ```[all]``` nodes. The controller (the host running Ansible) reboots last and asks first: Enter or no answer in 120 s (or no TTY) = at 03:30, ```now``` = in 1 minute, ```skip``` = no reboot. Cancel a scheduled reboot with ```sudo shutdown -c```
 * ```playbooks/sync_profiles.yml``` - this is syncing dot ```.``` main files as ```.profile``` and a few more on ```[all]``` nodes with 1st node in  inventory file
 * ```playbook/nano_highlighters.yaml``` - it copies ```*.nanorc``` common syntax highlighters into ```[workstations]``` nodes
 
